@@ -47,4 +47,39 @@ public class ReportParserTest {
             token("甘油三酯",90,260,120), token("1.15",240,260,40), token("mmol/L",460,260,70));
         assertFalse(ReportParser.parse(tokens).values.containsKey("TG"));
     }
+    @Test public void acceptsOneMisreadHeaderCharacterWithTableContext() {
+        List<ReportParser.Token> tokens = Arrays.asList(
+            token("结渠",240,100,34), token("参考范围",348,100,84), token("单位",460,100,49),
+            token("结果",900,100,34), token("参考范围",1010,100,84), token("单位",1130,100,49),
+            token("总胆固醇",90,200,120), token("3.25",240,200,40), token("mmol/L",470,200,60),
+            token("甘油三酯",90,260,120), token("1.15",240,260,40), token("mmol/L",470,260,60),
+            token("高密度脂蛋白胆",90,320,140), token("固醇",90,345,40),
+            token("1.20",240,332,40), token("mmol/L",470,332,60),
+            token("低密度脂蛋白胆",90,390,140), token("固醇",90,415,40),
+            token("1.80",240,402,40), token("mmol/L",470,402,60));
+        ReportParser.Report report = ReportParser.parse(tokens);
+        assertEquals(4, report.values.size());
+        assertEquals(3.25, report.values.get("TC"), 0);
+        assertEquals(1.15, report.values.get("TG"), 0);
+        assertEquals(1.20, report.values.get("HDL"), 0);
+        assertEquals(1.80, report.values.get("LDL"), 0);
+    }
+    @Test public void acceptsSplitResultHeaderWithTableContext() {
+        List<ReportParser.Token> tokens = Arrays.asList(
+            token("结",240,100,16), token("果",258,100,16),
+            token("参考范围",348,100,84), token("单位",460,100,49),
+            token("总胆固醇",90,200,120), token("3.25",240,200,40), token("mmol/L",470,200,60));
+        assertEquals(3.25, ReportParser.parse(tokens).values.get("TC"), 0);
+    }
+    @Test public void rejectsUnsupportedHeaderAndOtherTablesResults() {
+        List<ReportParser.Token> tokens = Arrays.asList(
+            token("未知",240,100,34), token("参考范围",348,100,84), token("单位",460,100,49),
+            token("结果",900,100,34), token("参考范围",1010,100,84), token("单位",1130,100,49),
+            token("总胆固醇",90,200,120), token("3.25",240,200,40), token("mmol/L",470,200,60),
+            token("无关项目",740,200,120), token("9.99",900,200,40), token("mmol/L",1130,200,60));
+        assertFalse(ReportParser.parse(tokens).values.containsKey("TC"));
+        tokens = Arrays.asList(token("结渠",240,100,34),
+            token("总胆固醇",90,200,120), token("3.25",240,200,40), token("mmol/L",470,200,60));
+        assertTrue(ReportParser.parse(tokens).values.isEmpty());
+    }
 }

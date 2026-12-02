@@ -26,7 +26,9 @@ public class CalibrationChecks extends Instrumentation {
             checkStorage();
             result.putString("storage", "PASS");
             String image=arguments.getString("image");
-            if(image!=null) {
+            if(image!=null && "true".equals(arguments.getString("editor"))) {
+                checkEditor(image, result);
+            } else if(image!=null) {
                 TextRecognizer recognizer=TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
                 try {
                     InputImage input=InputImage.fromFilePath(getTargetContext(),Uri.fromFile(new File(image)));
@@ -46,6 +48,47 @@ public class CalibrationChecks extends Instrumentation {
             finish(-1,result);
         } catch(Exception error) {
             result.putString("failure",error.toString()); finish(0,result);
+        }
+    }
+    /** Exercises the production picker-result, decode, recognition and editor population path. */
+    private void checkEditor(String image, Bundle result) {
+        MainActivity activity=(MainActivity)startActivitySync(new android.content.Intent(
+                getTargetContext(),MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        android.content.Intent data=new android.content.Intent().setData(Uri.fromFile(new File(image)));
+        runOnMainSync(() -> activity.onActivityResult(7162, android.app.Activity.RESULT_OK, data));
+        long deadline=android.os.SystemClock.elapsedRealtime()+30000;
+        List<String> fields=new ArrayList<>();
+        while(android.os.SystemClock.elapsedRealtime()<deadline) {
+            fields.clear();
+            android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root!=null) {
+                collectEditorFields(root,fields);
+                root.recycle();
+            }
+            if(fields.size()==5) {
+                result.putString("editor_fields", fields.toString());
+                for(String field:fields) check(!field.trim().isEmpty(),"Editor contains a blank field");
+                check(ReportParser.validDate(fields.get(0)),"Editor date is invalid");
+                for(int i=1;i<fields.size();i++) check(Double.parseDouble(fields.get(i))>0,"Editor metric is invalid");
+                result.putString("editor", "PASS");
+                return;
+            }
+            android.os.SystemClock.sleep(250);
+        }
+        result.putString("editor_fields", fields.toString());
+        throw new IllegalStateException("Report editor did not expose five fields within 30 seconds");
+    }
+    private void collectEditorFields(android.view.accessibility.AccessibilityNodeInfo node,List<String> fields) {
+        if("local.pfs30a".contentEquals(node.getPackageName()==null?"":node.getPackageName())
+                && "android.widget.EditText".contentEquals(node.getClassName()==null?"":node.getClassName())) {
+            fields.add(node.getText()==null?"":node.getText().toString());
+        }
+        for(int i=0;i<node.getChildCount();i++) {
+            android.view.accessibility.AccessibilityNodeInfo child=node.getChild(i);
+            if(child!=null) {
+                collectEditorFields(child,fields);
+                child.recycle();
+            }
         }
     }
     private void checkStorage() {

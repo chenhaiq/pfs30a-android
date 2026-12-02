@@ -50,10 +50,64 @@ public final class ReportParser {
         }
         return text.toString();
     }
+    private static boolean sameHeaderRow(Token left, Token right) {
+        return Math.abs(left.y() - right.y()) <= Math.max(left.height(), right.height()) * .7f;
+    }
+    private static boolean hasResultColumnContext(Token header, List<Token> tokens) {
+        boolean referenceFound = false;
+        for (Token token : tokens) {
+            if (token.left < header.right || !sameHeaderRow(header, token)) continue;
+            String text = compact(token.text);
+            if (text.equals("单位")) return referenceFound;
+            if (text.equals("参考范围")) {
+                if (referenceFound) return false;
+                referenceFound = true;
+            } else if (text.equals("结果") || text.contains("名称")) {
+                return false;
+            }
+        }
+        return false;
+    }
+    private static List<Token> resultHeaders(List<Token> tokens) {
+        List<Token> headers = new ArrayList<>();
+        for (Token token : tokens) {
+            String text = compact(token.text);
+            if (text.equals("结果")) {
+                headers.add(token);
+                continue;
+            }
+            Token candidate = token;
+            if (text.equals("结")) {
+                for (Token next : tokens) {
+                    if (next.left < token.right || !sameHeaderRow(token, next)) continue;
+                    if (next.left - token.right > token.height()) break;
+                    if (compact(next.text).equals("果")) {
+                        candidate = new Token("结果", token.left, Math.min(token.top, next.top),
+                                next.right, Math.max(token.bottom, next.bottom));
+                        text = "结果";
+                        break;
+                    }
+                }
+            }
+            // A one-glyph OCR error needs both adjacent table headers as evidence.
+            if (text.length() == 2 && (text.startsWith("结") || text.endsWith("果"))
+                    && hasResultColumnContext(candidate, tokens)) headers.add(candidate);
+        }
+        return headers;
+    }
+    private static boolean crossesTableBoundary(Token label, Token header, List<Token> tokens) {
+        for (Token token : tokens) {
+            if (token.left <= label.left || token.right >= header.left || !sameHeaderRow(header, token)) continue;
+            String text = compact(token.text);
+            if (text.equals("单位") || text.equals("参考范围")) return true;
+        }
+        return false;
+    }
     public static Report parse(List<Token> input) {
         Report report = new Report();
         List<Token> tokens = new ArrayList<>(input);
         tokens.sort(Comparator.comparingDouble(t -> t.left));
+        List<Token> headers = resultHeaders(tokens);
         report.date = findDate(tokens);
         if (report.date.isEmpty()) report.notes.add("日期未能唯一识别，请填写采样日期。");
         Set<String> ambiguous = new HashSet<>();
@@ -61,8 +115,8 @@ public final class ReportParser {
             String key = item(nameAt(label, tokens));
             if (key == null) continue;
             Token header = null;
-            for (Token token : tokens) {
-                if (!compact(token.text).equals("结果") || token.top >= label.top || token.x() <= label.left) continue;
+            for (Token token : headers) {
+                if (token.top >= label.top || token.x() <= label.left || crossesTableBoundary(label, token, tokens)) continue;
                 if (header == null || token.x() < header.x()) header = token;
             }
             // Without a result-column header, a reference bound could look like a value.
@@ -85,8 +139,8 @@ public final class ReportParser {
                     - Math.abs(valueToken.y() - label.y())) < label.height() * .15f) continue;
             }
             float columnEnd = Float.MAX_VALUE;
-            for (Token token : tokens) {
-                if (compact(token.text).equals("结果") && token.x() > valueToken.x() + label.height() * 3)
+            for (Token token : headers) {
+                if (token.x() > valueToken.x() + label.height() * 3)
                     columnEnd = Math.min(columnEnd, token.x() - label.height() * 3);
             }
             StringBuilder units = new StringBuilder();
