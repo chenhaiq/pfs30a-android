@@ -18,6 +18,9 @@ public class MainActivity extends Activity {
     TextView guide;
     LinearLayout layout, records;
     SQLiteDatabase db;
+    CalibrationStore calibration;
+    ReportImporter reportImporter;
+    CalibrationUi calibrationUi;
     volatile UsbSerialPort port;
     int chartMode = 0;
     TextView connection;
@@ -39,6 +42,10 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         db = openOrCreateDatabase("records.db", MODE_PRIVATE, null);
         db.execSQL("CREATE TABLE IF NOT EXISTS records (report TEXT PRIMARY KEY, date TEXT, summary TEXT, csv TEXT)");
+        calibration = new CalibrationStore(db);
+        reportImporter = new ReportImporter(this);
+        calibrationUi = new CalibrationUi(this, calibration, db, reportImporter, this::refresh);
+        reportImporter.setOnConfirmed(calibrationUi::pair);
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(0xfff3f6f5);
         layout = new LinearLayout(this);
@@ -63,6 +70,11 @@ public class MainActivity extends Activity {
         guide = label("用 USB OTG 连接仪器。连接后在历史结果详情页长按 M，记录会自动保存。",14,false);
         guide.setPadding(0,dp(12),0,dp(24));
         layout.addView(guide);
+        Button calibrationButton = new Button(this);
+        calibrationButton.setText("试纸批次与医院校准");
+        calibrationButton.setOnClickListener(v ->
+            calibrationUi.show());
+        layout.addView(calibrationButton);
         records = new LinearLayout(this);
         records.setOrientation(LinearLayout.VERTICAL);
         layout.addView(records);
@@ -212,7 +224,7 @@ public class MainActivity extends Activity {
                     if(chartMode==2 && (date<start.getTimeInMillis() || date>now)) continue;
                     float value=Float.NaN;
                     try {
-                        value=Float.parseFloat(row[6]);
+                        value=Float.parseFloat(calibration.adjusted(cursor.getString(0)).calibratedValues.get("LDL"));
                         if(!row[2].equals("mmol/L") || value<0 || !Float.isFinite(value)) value=Float.NaN;
                     } catch(Exception ignored) {}
                     if(!Float.isFinite(value)) skipped++;
@@ -223,7 +235,7 @@ public class MainActivity extends Activity {
                 records.addView(label("所选范围暂无记录",14,false));
                 return;
             }
-            TextView note=label("自定目标 · mmol/L · "+dates.size()+" 次检测",12,false);
+            TextView note=label("校准后趋势 · 未校准项目使用原值 · mmol/L · "+dates.size()+" 次检测",12,false);
             note.setPadding(0,dp(6),0,dp(6)); records.addView(note);
             records.addView(new LdlChart(this,values,dates,labels,chartMode==0),new LinearLayout.LayoutParams(-1,dp(230)));
             if(skipped>0) records.addView(label("部分结果为非数值或其他单位，请在下方记录中查看。",12,false));
@@ -249,14 +261,34 @@ public class MainActivity extends Activity {
                 params.bottomMargin=dp(14); records.addView(card,params);
                 if(values.length<8) { card.addView(label(c.getString(1),16,false)); continue; }
                 card.addView(label(values[1]+"  ·  #"+values[0],14,false));
+                CalibrationStore.Result result = calibration.adjusted(c.getString(0));
+                card.addView(label(result.batch == null ? "试纸批次待分配" : "CODE " + result.batch.code,12,false));
                 String flags=values.length>8 ? values[8] : "";
-                metric(card,"LDL · 低密度脂蛋白",values[6],values[2],flags,"LDL",true);
-                metric(card,"TC · 总胆固醇",values[3],values[2],flags,"TC",false);
-                metric(card,"TG · 甘油三酯",values[4],values[2],flags,"TG",false);
-                metric(card,"HDL · 高密度脂蛋白",values[5],values[2],flags,"HDL",false);
-                metric(card,"TC / HDL",values[7],"",flags,"TC/HDL",false);
+                calibratedMetric(card,"LDL · 低密度脂蛋白",values[2],flags,"LDL",true,result);
+                calibratedMetric(card,"TC · 总胆固醇",values[2],flags,"TC",false,result);
+                calibratedMetric(card,"TG · 甘油三酯",values[2],flags,"TG",false,result);
+                calibratedMetric(card,"HDL · 高密度脂蛋白",values[2],flags,"HDL",false,result);
+                calibratedMetric(card,"TC / HDL","",flags,"TC/HDL",false,result);
             }
         }
+    }
+    void calibratedMetric(LinearLayout card,String name,String unit,String flags,String key,boolean primary,
+                          CalibrationStore.Result result) {
+        boolean adjusted = result.isCalibrated(key);
+        metric(card,name,result.calibratedValues.get(key),unit,adjusted ? "" : flags,key,primary);
+        String original = result.originalValues.get(key);
+        String detail = adjusted ? "原始 " + original + "  →  校准 " + result.calibratedValues.get(key)
+                : "原始值 · 尚未校准";
+        if (adjusted && result.factors.containsKey(key))
+            detail += String.format(Locale.US,"  × %.4f",result.factors.get(key));
+        TextView comparison = label(detail,12,false);
+        comparison.setGravity(Gravity.RIGHT);
+        card.addView(comparison);
+    }
+    @Override
+    protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        reportImporter.handleResult(request,result,data);
     }
     void metric(LinearLayout card,String name,String value,String unit,String flags,String key,boolean primary) {
         LinearLayout row=new LinearLayout(this);
@@ -280,6 +312,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         UsbSerialPort serial=port; port=null;
         if(serial!=null) try { serial.close(); } catch(Exception ignored) {}
+        reportImporter.close();
         unregisterReceiver(receiver);
         super.onDestroy();
     }
